@@ -7,13 +7,15 @@ from fastapi import HTTPException
 from app.model.doctor_model import Doctor
 from app.model.hospital_directory_model import HospitalDirectory
 from app.model.doctor_verification_review_model import DoctorVerificationReview
+from app.model.doctor_license_analysis_model import DoctorLicenseAnalysis
+from app.service.doctor_license_storage import MAX_IMAGE_BYTES
 
 logger = logging.getLogger(__name__)
 
 
 class DoctorVerificationService:
-    def __init__(self, db, storage):
-        self.db, self.storage = db, storage
+    def __init__(self, db, storage, review_aid=None):
+        self.db, self.storage, self.review_aid = db, storage, review_aid
 
     async def submit(self, identity, application, file, existing_id=None):
         hospital = await self.db.get(HospitalDirectory, application.hospital_directory_id,
@@ -22,6 +24,12 @@ class DoctorVerificationService:
             raise HTTPException(422, "등록된 병원을 선택해 주세요.")
         if identity.doctor_email and application.doctor_email.casefold() != identity.doctor_email.casefold():
             raise HTTPException(422, "소셜 인증 이메일과 입력 이메일이 다릅니다.")
+        # 저장할 때 메타데이터를 지우고 다시 압축하므로, 분석은 그 전에 업로드 원본으로 합니다.
+        analysis = None
+        if self.review_aid:
+            raw = await file.read(MAX_IMAGE_BYTES + 1)
+            await file.seek(0)
+            analysis = await self.review_aid.analyze(raw)
         key = await self.storage.upload(file)
         committed = False
         try:
@@ -32,7 +40,7 @@ class DoctorVerificationService:
                 doctor.doctor_submission_version += 1
             else:
                 doctor = Doctor(doctor_provider=identity.doctor_provider, doctor_provider_id=identity.doctor_provider_id,
-                    doctor_status=True, doctor_profession="의사")
+                    doctor_status=True, doctor_profession="의사", doctor_submission_version=1)
                 self.db.add(doctor)
             doctor.doctor_name = application.doctor_name
             doctor.doctor_email = application.doctor_email
@@ -49,6 +57,8 @@ class DoctorVerificationService:
             await self.db.flush()
             await self.db.commit()
             committed = True
+            if analysis:
+                await self._save_analysis(doctor.id, doctor.doctor_submission_version, analysis)
             return doctor
         except IntegrityError:
             await self.db.rollback()
@@ -63,6 +73,19 @@ class DoctorVerificationService:
                 except Exception:
                     # 이미지·개인정보·서명 URL은 로그에 남기지 않습니다.
                     logger.error("면허증 제출 실패 후 미연결 파일 정리가 필요합니다.")
+
+    async def _save_analysis(self, doctor_id, version, analysis):
+        """접수가 끝난 뒤 별도로 저장합니다. 참고 결과 저장에 실패해도 접수는 유지합니다."""
+        try:
+            self.db.add(DoctorLicenseAnalysis(doctor_id=doctor_id, submission_version=version,
+                level=analysis.level, result=analysis.model_dump(mode="json")))
+            await self.db.commit()
+        except Exception as error:
+            logger.error("면허증 심사 보조 결과 저장 실패: %s", type(error).__name__)
+            try:
+                await self.db.rollback()
+            except Exception:
+                logger.error("면허증 심사 보조 결과 저장 취소 실패")
 
     async def review(self, doctor_id, decision, version, reason, reviewer):
         if decision == "REJECTED" and not reason:

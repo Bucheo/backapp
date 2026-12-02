@@ -35,6 +35,9 @@ dependencies:
         - httpx
         - pyjwt
         - pillow
+        - transformers
+        - numpy
+        - opencv-python-headless
         - python-multipart
         - passlib[bcrypt]
         - redis

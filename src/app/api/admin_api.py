@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.infrastructure.postgresql import get_postgresql_db
 from app.model.doctor_model import Doctor
 from app.model.doctor_verification_review_model import DoctorVerificationReview
+from app.model.doctor_license_analysis_model import DoctorLicenseAnalysis
 from app.schema.common_schema import ApiResponseDTO
 from app.schema.doctor_verification_schema import AdminLoginDTO, DoctorReviewDTO
 from app.service.admin_auth_service import (ADMIN_COOKIE, ADMIN_TTL, AdminAuthService, admin_key,
@@ -79,6 +80,11 @@ async def detail(doctor_id: int, username: str = Depends(require_admin), db: Asy
     data = doctor_data(d)
     data["reviews"] = [{"decision": r.decision, "reviewer": r.reviewer, "reason": r.reason,
         "submission_version": r.submission_version, "reviewed_at": r.reviewed_at.isoformat()} for r in rows]
+    # 이전 차수의 결과가 새 제출에 보이지 않도록 현재 차수만 조회합니다.
+    analysis = await db.scalar(select(DoctorLicenseAnalysis).where(DoctorLicenseAnalysis.doctor_id == doctor_id,
+        DoctorLicenseAnalysis.submission_version == d.doctor_submission_version)
+        .order_by(DoctorLicenseAnalysis.id.desc()).limit(1))
+    data["license_analysis"] = (analysis.result | {"analyzed_at": analysis.analyzed_at.isoformat()}) if analysis else None
     return response(data)
 
 

@@ -20,6 +20,7 @@ from .pregnancy_closure_model import PregnancyClosure
 from .pregnancy_care_link_model import PregnancyCareLink
 from .doctor_model import Doctor
 from .doctor_verification_review_model import DoctorVerificationReview
+from .doctor_license_analysis_model import DoctorLicenseAnalysis
 from .hospital_model import Hospital
 from .hospital_directory_model import HospitalDirectory
 from .reservation_model import Reservation

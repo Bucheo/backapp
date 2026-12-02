@@ -8,6 +8,7 @@ from app.model.hospital_directory_model import HospitalDirectory
 from app.schema.doctor_verification_schema import DoctorApplicationDTO
 from app.service.doctor_license_storage import DoctorLicenseStorage, get_doctor_license_storage
 from app.service.doctor_verification_service import DoctorVerificationService
+from app.service.doctor_license_review_aid import DoctorLicenseReviewAid, get_doctor_license_review_aid
 from fastapi.responses import JSONResponse, RedirectResponse
 from app.schema.common_schema import ApiResponseDTO
 from app.schema.doctor_auth_schema import DoctorProviderName, DoctorSessionDTO, DoctorSocialIdentityDTO
@@ -82,14 +83,15 @@ async def hospitals(request: Request, query: str = Query(default="", max_length=
 async def apply(request: Request, application: str = Form(max_length=8000), file: UploadFile = File(),
                 service: DoctorAuthService = Depends(get_doctor_auth_service),
                 storage: DoctorLicenseStorage = Depends(get_doctor_license_storage),
-                db: AsyncSession = Depends(get_postgresql_db)):
+                db: AsyncSession = Depends(get_postgresql_db),
+                review_aid: DoctorLicenseReviewAid = Depends(get_doctor_license_review_aid)):
     check_origin(request)
     identity, existing_id = await application_identity(request, service)
     try:
         values = DoctorApplicationDTO.model_validate_json(application)
     except ValidationError:
         raise HTTPException(422, "필수 입력값과 확인 항목을 다시 확인해 주세요.") from None
-    await DoctorVerificationService(db, storage).submit(identity, values, file, existing_id)
+    await DoctorVerificationService(db, storage, review_aid).submit(identity, values, file, existing_id)
     _, token, _ = await service.finish(identity)
     await service.clear("pending", request.cookies.get(PENDING_COOKIE))
     await service.clear("session", request.cookies.get(SESSION_COOKIE))

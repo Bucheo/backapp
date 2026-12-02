@@ -102,3 +102,7 @@ temp/
 
 # 가상환경
 environment.yaml
+
+# 면허증 분류 모델의 데이터셋과 학습 가중치
+data/license_dataset*/
+src/app/weight/doctor_license_vit*/
