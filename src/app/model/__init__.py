@@ -9,7 +9,7 @@ from .pregnancy_model import Pregnancy
 from .fetus_model import Fetus
 from .pregnancy_record_model import PregnancyRecord
 from .pregnancy_symptom_model import PregnancySymptom
-from .calender_model import Calender
+from .calender_model import Calender, CalenderSchedule
 from .prenatal_record_model import PrenatalRecord
 from .prenatal_record_revision_model import PrenatalRecordRevision
 from .clinical_record_access_model import ClinicalRecordAccess, ClinicalRecordAccessEvent

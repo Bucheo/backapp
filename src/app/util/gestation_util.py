@@ -10,6 +10,14 @@ def calc_gestation(reference: datetime, today: date | None = None) -> tuple[int,
     return elapsed // 7, elapsed % 7
 
 
+MAX_GESTATIONAL_WEEKS = 42  # 임신 주수는 42주까지만 허용합니다(43주 이상은 등록·수정 불가).
+
+
+# 기준일(마지막 생리 시작일)로 계산한 주수가 43주 이상인지 확인합니다.
+def exceeds_max_gestation(reference: datetime, today: date | None = None) -> bool:
+    return calc_gestation(reference, today)[0] > MAX_GESTATIONAL_WEEKS
+
+
 # 산모가 입력한 주수·일수를 정합니다. 반환: (주수, 일수)
 # - 주수를 입력했다면 입력값을 우선합니다. (일수를 비웠다면 0일)
 # - 주수를 입력하지 않았다면 마지막 생리 시작일(기준일)로 자동 계산합니다.

@@ -4,6 +4,9 @@ from app.repository.pregnancy_repository import PregnancyRepository, get_pregnan
 from app.schema.pregnancy_schema import PregnancyCreateDTO, PregnancyUpdateDTO, PregnancyVO
 from app.schema.pregnancy_end_request_schema import PregnancyEndRequestVO
 from app.schema.fetus_schema import FetusVO
+from app.util.gestation_util import KST, exceeds_max_gestation
+
+LMP_WEEKS_EXCEEDED_MESSAGE = "마지막 생리 시작일 기준 임신 주수가 43주 이상이면 등록·수정할 수 없습니다."
 
 
 class PregnancyService:
@@ -24,6 +27,10 @@ class PregnancyService:
         if await self.repo.exists_prebirth_by_user_id(user_id):
             raise HTTPException(status_code=409, detail="이미 등록된 임신 정보가 있습니다. 정보를 수정해 주세요.")
 
+        # 마지막 생리 시작일로 계산한 주수가 43주 이상이면 등록할 수 없습니다.
+        if exceeds_max_gestation(dto.pregnancy_gestational_reference):
+            raise HTTPException(status_code=400, detail=LMP_WEEKS_EXCEEDED_MESSAGE)
+
         pregnancy = await self.repo.create_pregnancy_with_fetuses(user_id, dto)
         fetuses = await self.repo.find_fetuses_by_pregnancy_id(pregnancy.id)
         return {
@@ -41,6 +48,14 @@ class PregnancyService:
         # 이미 출산/종료된 임신은 수정할 수 없습니다.
         if pregnancy.pregnancy_status != "PREBIRTH" or pregnancy.pregnancy_ended_on is not None:
             raise HTTPException(status_code=409, detail="종료된 임신 정보는 수정할 수 없습니다.")
+
+        # 기준일을 바꾸는 수정에서만 43주 이상을 막습니다. 기준일이 그대로인 수정(예: 종료 신청)은 막지 않습니다.
+        reference_changed = (
+            dto.pregnancy_gestational_reference.astimezone(KST).date()
+            != pregnancy.pregnancy_gestational_reference.astimezone(KST).date()
+        )
+        if reference_changed and exceeds_max_gestation(dto.pregnancy_gestational_reference):
+            raise HTTPException(status_code=400, detail=LMP_WEEKS_EXCEEDED_MESSAGE)
 
         fetuses = await self.repo.find_fetuses_by_pregnancy_id(pregnancy_id)
         existing_ids = {fetus.id for fetus in fetuses}

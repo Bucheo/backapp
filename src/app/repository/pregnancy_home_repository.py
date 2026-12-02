@@ -8,7 +8,7 @@ from app.model.fetus_model import Fetus
 from app.model.pregnancy_end_request_model import PregnancyEndRequest
 from app.model.pregnancy_record_model import PregnancyRecord
 from app.model.prenatal_record_model import PrenatalRecord
-from app.model.calender_model import Calender
+from app.model.calender_model import Calender, CalenderSchedule
 from app.model.reservation_model import Reservation
 
 
@@ -16,10 +16,11 @@ def schedule_query(pregnancy_id: int):
     # 산모 캘린더와 의료진 예약은 별개 일정입니다. 취소된 예약은 표시하지 않습니다.
     return union_all(
         select(
-            Calender.id.label("id"), literal("calendar").label("source"),
-            Calender.calender_type.label("title"), Calender.calender_date.label("scheduled_at"),
-            Calender.calender_place.label("place"),
-        ).where(Calender.pregnancy_id == pregnancy_id),
+            CalenderSchedule.id.label("id"), literal("calendar").label("source"),
+            CalenderSchedule.calender_schedule_title.label("title"),
+            CalenderSchedule.calender_schedule_time.label("scheduled_at"),
+            CalenderSchedule.calender_place.label("place"),
+        ).join(Calender, CalenderSchedule.calender_id == Calender.id).where(Calender.pregnancy_id == pregnancy_id),
         select(
             Reservation.id.label("id"), literal("reservation").label("source"),
             Reservation.reservations_about.label("title"), Reservation.reservations_date.label("scheduled_at"),
