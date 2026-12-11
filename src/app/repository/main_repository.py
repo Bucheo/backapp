@@ -6,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.infrastructure.postgresql import get_postgresql_db
+from app.model.fetus_model import Fetus
+from app.model.pregnancy_end_request_model import PregnancyEndRequest
 from app.model.pregnancy_model import Pregnancy
 from app.model.relationship_model import Relationship
 from app.repository.pregnancy_access import readable_by
@@ -41,6 +43,24 @@ class MainRepository:
             .order_by(link.relationship_is_default.desc(), link.relationship_approved_at.desc().nulls_last(), link.id.desc())
             .limit(1)
         )
+
+    # 본인의 종료된(BIRTH) 임신 중 가장 최근 것. BIRTH 는 출산·유산을 모두 포함합니다.
+    async def find_latest_ended_pregnancy(self, user_id: int) -> Pregnancy | None:
+        return await self.db.scalar(
+            select(Pregnancy)
+            .where(Pregnancy.user_id == user_id, Pregnancy.pregnancy_status == "BIRTH")
+            .order_by(Pregnancy.id.desc())
+            .limit(1)
+        )
+
+    # 확정(ACCEPT)된 태아별 종료 종류 (FULLTERM, PREMATUREBIRTH, ABORTION)
+    async def find_end_outcomes(self, pregnancy_id: int) -> set[str]:
+        rows = await self.db.scalars(
+            select(PregnancyEndRequest.preg_end_request_outcome)
+            .join(Fetus, PregnancyEndRequest.fetus_id == Fetus.id)
+            .where(Fetus.pregnancy_id == pregnancy_id, PregnancyEndRequest.preg_end_request_status == "ACCEPT")
+        )
+        return {outcome for outcome in rows if outcome}
 
     # 보호자 연결을 신청했거나 연결된 적이 있어 아직 해제되지 않았는지 확인합니다. (승인 대기 포함)
     async def has_guardian_link(self, user_id: int) -> bool:

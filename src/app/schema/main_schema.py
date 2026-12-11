@@ -40,4 +40,6 @@ class MainPageDTO(BaseModel):
     is_guardian: bool = False  # 본인 임신이 없는 보호자. journey 가 있으면 연결된 산모의 정보입니다.
     journey: MainJourneyDTO | None = None  # 비로그인 또는 진행 중인 임신이 없으면 None
     month_schedule: MainMonthScheduleDTO | None = None  # journey 와 같은 조건
+    # 출산(정상·조산)이 확정된 임신. 주수는 출산일 기준이며, 진행 중인 임신이 있으면 None
+    birth_journey: MainJourneyDTO | None = None
     popular_posts: list[MainPopularPostDTO] = []

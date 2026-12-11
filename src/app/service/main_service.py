@@ -13,6 +13,7 @@ from app.util.gestation_util import effective_reference
 SCHEDULE_LIMIT = 3  # 메인 화면에 보여줄 일정 수
 POPULAR_POST_LIMIT = 3  # 메인 화면에 보여줄 인기글 수
 PREGNANCY_DAYS = 280  # 출산 예정일이 저장되지 않은 경우: 기준일 + 40주
+BIRTH_OUTCOMES = {"FULLTERM", "PREMATUREBIRTH"}  # 출산으로 보는 종료 종류 (정상·조산)
 
 
 # 메인 페이지에 필요한 정보를 모아 하나의 응답으로 만든다.
@@ -31,15 +32,30 @@ class MainService:
         # 본인의 진행 중인 임신이 먼저입니다. 없으면 보호자로 연결된 산모의 임신을 같은 계산식으로 보여 줍니다.
         pregnancy = await self.repo.find_current_pregnancy(user_id)
         is_guardian = False
+        ended = None  # 진행 중인 임신이 없을 때 확인할 종료된 임신
         if pregnancy is None:
             linked = await self.repo.find_linked_pregnancy(user_id)
             if linked is not None and linked.pregnancy_status == "PREBIRTH":
                 pregnancy, is_guardian = linked, True
             else:
                 # 승인 대기 중이거나 산모의 임신이 종료된 보호자에게는 임신정보 등록을 요구하지 않습니다.
-                is_guardian = linked is not None or await self.repo.has_guardian_link(user_id)
+                ended = await self.repo.find_latest_ended_pregnancy(user_id)
+                if ended is None:
+                    is_guardian = linked is not None or await self.repo.has_guardian_link(user_id)
+                    if linked is not None and linked.pregnancy_status == "BIRTH":
+                        ended = linked
         if pregnancy is None:
-            return MainPageDTO(is_logged_in=True, is_guardian=is_guardian, popular_posts=popular_posts)
+            birth_journey = None
+            if ended is not None:
+                # 주수와 무관하게 임신 상태(BIRTH)면 출산입니다. 유산도 BIRTH 로 저장되므로 확정된 종료 종류로만 걸러 냅니다.
+                # (쌍둥이는 한 명이라도 출산이면 출산)
+                outcomes = await self.repo.find_end_outcomes(ended.id)
+                if "ABORTION" in outcomes and not outcomes & BIRTH_OUTCOMES:
+                    is_guardian = False  # 유산: 보호자도 임신 정보 등록 화면을 보여 줍니다.
+                else:
+                    # 카드의 주수는 출산일 기준입니다. 종료일이 비어 있으면 오늘 기준으로 계산합니다.
+                    birth_journey = self._to_journey(ended, ended.pregnancy_ended_on or now)
+            return MainPageDTO(is_logged_in=True, is_guardian=is_guardian, birth_journey=birth_journey, popular_posts=popular_posts)
 
         return MainPageDTO(
             is_logged_in=True,
