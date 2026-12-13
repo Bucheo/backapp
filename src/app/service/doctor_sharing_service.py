@@ -96,6 +96,7 @@ class DoctorSharingService:
             "symptoms": {"shared": True, "items": [], "total": 0, "page": page, "page_size": page_size}}
         conditions = [Record.pregnancy_id == pregnancy_id, Record.preg_record_date <= datetime.now(timezone.utc)]
         total = await self.db.scalar(select(func.count()).select_from(Record).where(*conditions))
+        page = min(page, max(1, (total + page_size - 1) // page_size))
         records = (await self.db.scalars(select(Record).where(*conditions).order_by(Record.preg_record_date.desc(), Record.id.desc())
             .offset((page - 1) * page_size).limit(page_size))).all()
         symptoms = defaultdict(list)
@@ -104,7 +105,7 @@ class DoctorSharingService:
                 .where(PregnancySymptom.pregnancy_record_id.in_([row.id for row in records])).order_by(PregnancySymptom.id))).all()
             for record_id, symptom in rows:
                 if symptom not in symptoms[record_id]: symptoms[record_id].append(symptom)
-        result["symptoms"].update(total=total, items=[{"id": row.id, "recorded_at": row.preg_record_date.astimezone(KST).isoformat(),
+        result["symptoms"].update(total=total, page=page, items=[{"id": row.id, "recorded_at": row.preg_record_date.astimezone(KST).isoformat(),
             "condition": row.preg_record_condition, "memo": row.preg_record_memo or "", "symptom_types": symptoms[row.id]} for row in records])
         # 설문 응답 원문·모델 입력값은 반환하지 않으며 증상 코드는 화면에서 정의된 항목만 번역합니다.
         return result

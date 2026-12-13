@@ -17,8 +17,9 @@ router = APIRouter()
 
 
 @router.get("/recent-records")
-async def recent_records(doctor: DoctorSessionDTO = Depends(approved_doctor), db: AsyncSession = Depends(get_postgresql_db)):
-    return response(await DoctorRecordService(db).recent_records(doctor.id))
+async def recent_records(page: int = Query(1, ge=1), page_size: int = Query(5, ge=1, le=50),
+                         doctor: DoctorSessionDTO = Depends(approved_doctor), db: AsyncSession = Depends(get_postgresql_db)):
+    return response(await DoctorRecordService(db).recent_records(doctor.id, page, page_size))
 
 
 @router.get("/feature-schema")
@@ -45,9 +46,11 @@ async def preterm_triage(pregnancy_id: int, doctor: DoctorSessionDTO = Depends(a
 
 
 @router.get("/pregnancies/{pregnancy_id}/records")
-async def records(pregnancy_id: int, doctor: DoctorSessionDTO = Depends(approved_doctor), db: AsyncSession = Depends(get_postgresql_db)):
+async def records(pregnancy_id: int, page: int | None = Query(None, ge=1),
+                  page_size: int = Query(10, ge=1, le=50), record_id: int | None = Query(None, ge=1),
+                  doctor: DoctorSessionDTO = Depends(approved_doctor), db: AsyncSession = Depends(get_postgresql_db)):
     service = DoctorRecordService(db)
-    data = await service.records(doctor.id, pregnancy_id)
+    data = await service.records(doctor.id, pregnancy_id, page, page_size, record_id)
     if any(needs_legacy_prediction(record) for record in data["records"]):
         pregnancy = await service.require_care(doctor.id, pregnancy_id)
         await attach_predictions(db, pregnancy, data["records"])

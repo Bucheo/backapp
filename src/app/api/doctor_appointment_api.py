@@ -11,8 +11,9 @@ router = APIRouter()
 
 
 @router.get("/appointments/today")
-async def today(doctor: DoctorSessionDTO = Depends(approved_doctor), db: AsyncSession = Depends(get_postgresql_db)):
-    return response(await DoctorAppointmentService(db).today(doctor.id))
+async def today(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=50),
+                doctor: DoctorSessionDTO = Depends(approved_doctor), db: AsyncSession = Depends(get_postgresql_db)):
+    return response(await DoctorAppointmentService(db).today(doctor.id, page, page_size))
 
 
 @router.get("/pregnancies/{pregnancy_id}/appointments")
