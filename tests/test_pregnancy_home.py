@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from app.api.my_page_api import pregnancy_summary
 from app.api.pregnancy_api import router
 from app.dependency.auth_dependency import get_current_user
 from app.schema.user_schema import UserClaimDTO
@@ -102,6 +103,20 @@ class HomeServiceTests(unittest.IsolatedAsyncioTestCase):
         data = await self.service.get_home(7, 11, now=self.now)
         self.assertEqual(str(data.due_date), "2027-04-06")
         self.assertEqual(data.upcoming_schedules[0].gestational_weeks, 22)
+
+    async def test_dashboard_uses_home_gestation_and_calculates_40_week_due_date(self):
+        for saved_due_date in (None, datetime(2027, 4, 1, tzinfo=KST)):
+            with self.subTest(saved_due_date=saved_due_date):
+                record = pregnancy(pregnancy_gestational_weeks=20, pregnancy_gestational_days=2,
+                    pregnancy_created_at=datetime(2026, 11, 19, 3, tzinfo=KST),
+                    pregnancy_due_date=saved_due_date)
+                self.repo.find_readable_pregnancy.return_value = record
+                home = await self.service.get_home(7, 11, now=self.now)
+                summary = pregnancy_summary(record, [], today=home.as_of_date)
+
+                self.assertEqual(divmod(summary["days"], 7), (home.gestational_weeks, home.gestational_days))
+                self.assertEqual(str(summary["due_date_at_40_weeks"]), "2027-04-06")
+                self.assertEqual(summary["due_date"], saved_due_date)
 
     async def test_schedule_week_uses_appointment_date(self):
         self.repo.upcoming.return_value = [dict(id=8, source="reservation", title="검진",

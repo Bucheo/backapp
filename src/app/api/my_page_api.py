@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 from typing import Literal
 
@@ -17,19 +17,23 @@ from app.model.user_model import User
 from app.schema.user_schema import ProfileEditDTO, ProfileImageResponseDTO, UserClaimDTO
 from app.schema.common_schema import ApiResponseDTO
 from app.service.s3_service import S3Service, get_s3_service
-from app.service.doctor_patient_service import gestational_days, pregnancy_active
+from app.service.doctor_patient_service import pregnancy_active
+from app.util.gestation_util import KST, effective_reference
 from app.service.user_notification_service import add_user_notification, queue_notification_push
 
 router = APIRouter(prefix="/me/dashboard")
 logger = logging.getLogger(__name__)
 
 
-def pregnancy_summary(pregnancy, names):
+def pregnancy_summary(pregnancy, names, *, today: date):
     active = pregnancy_active(pregnancy)
-    days = gestational_days(pregnancy) if active else None
+    reference = effective_reference(pregnancy) if active else None
+    days = max(0, (today - reference).days) if reference is not None else None
+    due_date_at_40_weeks = reference + timedelta(weeks=40) if reference is not None else None
     return {
         "id": pregnancy.id, "names": names, "active": active,
         "status": pregnancy.pregnancy_status, "days": days,
+        "due_date_at_40_weeks": due_date_at_40_weeks,
         "due_date": pregnancy.pregnancy_due_date, "created_at": pregnancy.pregnancy_created_at,
         "ended_on": pregnancy.pregnancy_ended_on, "end_outcome": pregnancy.pregnancy_end_outcome,
         "reference_date": pregnancy.pregnancy_gestational_reference,
@@ -57,18 +61,19 @@ async def dashboard(user: UserClaimDTO = Depends(active_mother), db: AsyncSessio
         for fetus in (await db.scalars(select(Fetus).where(Fetus.pregnancy_id.in_(ids)).order_by(Fetus.id))).all():
             names.setdefault(fetus.pregnancy_id, []).append(fetus.fetus_name)
     profile_image_url = await s3.get_view_url(member.user_profile_image_key) if member.user_profile_image_key else None
+    today = datetime.now(KST).date()
     return response({
         "user_profile_image_url": profile_image_url,
         "profile": {key: getattr(member, key) for key in (
             "user_name", "user_nickname", "user_email", "user_phone", "user_birth",
             "user_provider", "user_created_at", "user_code")},
-        "pregnancies": [pregnancy_summary(p, names.get(p.id, [])) for p in pregnancies],
+        "pregnancies": [pregnancy_summary(p, names.get(p.id, []), today=today) for p in pregnancies],
         "guardians": [{"id": link.id, "name": person.user_nickname,
                        "approved": link.relationship_status, "approved_at": link.relationship_approved_at,
                        "names": names.get(link.pregnancy_id, [])} for link, person in owned],
         "linked": [{"id": link.id, "name": person.user_nickname, "approved_at": link.relationship_approved_at,
                     "is_default": link.relationship_is_default,
-                    "pregnancy":pregnancy_summary(p, names.get(p.id, []))} for link, p, person in linked],
+                    "pregnancy": pregnancy_summary(p, names.get(p.id, []), today=today)} for link, p, person in linked],
     })
 
 
