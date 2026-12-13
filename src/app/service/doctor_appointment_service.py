@@ -100,13 +100,14 @@ class DoctorAppointmentService:
         counts = {}
         for key, conditions in filters.items():
             counts[key] = await self.db.scalar(select(func.count()).select_from(R).where(*base, *conditions))
+        page = min(page, max(1, (counts[scope] + page_size - 1) // page_size))
         order = R.reservations_date.asc() if scope == "upcoming" else R.reservations_date.desc()
         rows = (await self.db.scalars(select(R).where(*base, *filters[scope]).order_by(order, R.id)
             .offset((page - 1) * page_size).limit(page_size))).all()
         return {"items": [appointment_data(row) for row in rows], "total": counts[scope],
             "page": page, "page_size": page_size, "counts": counts, "read_only": not pregnancy_active(pregnancy)}
 
-    async def today(self, doctor_id):
+    async def today(self, doctor_id, page=1, page_size=20):
         today = datetime.now(KST).date()
         start = datetime.combine(today, time.min, tzinfo=KST)
         care = select(Link.id).where(Link.doctor_id == doctor_id, Link.pregnancy_id == P.id,
@@ -117,6 +118,10 @@ class DoctorAppointmentService:
             R.reservations_date < start + timedelta(days=1), P.pregnancy_status == "PREBIRTH",
             P.pregnancy_ended_on.is_(None), User.user_status.is_(True), User.user_deleted_at.is_(None), care)
         total = await self.db.scalar(select(func.count()).select_from(base.subquery()))
-        rows = (await self.db.execute(base.order_by(R.reservations_date, R.id).limit(20))).all()
-        return {"date": today.isoformat(), "total": total, "limit": 20,
+        page = min(page, max(1, (total + page_size - 1) // page_size))
+        rows = (await self.db.execute(
+            base.order_by(R.reservations_date, R.id).offset((page - 1) * page_size).limit(page_size)
+        )).all()
+        return {"date": today.isoformat(), "total": total, "limit": page_size,
+            "page": page, "page_size": page_size,
             "items": [appointment_data(row) | {"mother_name": name} for row, name in rows]}

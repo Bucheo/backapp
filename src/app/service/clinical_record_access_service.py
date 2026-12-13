@@ -213,6 +213,7 @@ class ClinicalRecordAccessService:
         await self._require_access(doctor_id, pregnancy_id)
         owner = await self.db.scalar(select(User.user_name).join(P, P.user_id == User.id).where(P.id == pregnancy_id))
         total = await self.db.scalar(select(func.count()).select_from(Record).where(Record.pregnancy_id == pregnancy_id))
+        page = min(page, max(1, (total + page_size - 1) // page_size))
         rows = (await self.db.execute(select(Record.id, Record.pren_record_title, Record.pren_record_visited_at, Record.record_version,
             Doctor.doctor_name, Doctor.doctor_hospital).join(Doctor, Record.doctor_id == Doctor.id).where(Record.pregnancy_id == pregnancy_id)
             .order_by(Record.pren_record_visited_at.desc(), Record.id.desc()).offset((page-1)*page_size).limit(page_size))).all()

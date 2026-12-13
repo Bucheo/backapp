@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.api.doctor_patient_api import active_mother
 from app.api.user_api import router
 from app.infrastructure.postgresql import get_postgresql_db
-from app.service.appointment_reminder_service import claim_reminder, due_reminders
+from app.service.appointment_reminder_service import claim_reminder, due_reminders, send_due_reminders
 from app.service.doctor_patient_service import KST
 
 
@@ -18,19 +18,23 @@ def at(hour, minute=0):
 
 
 class ReminderTimeTests(unittest.TestCase):
-    def test_afternoon_visit_uses_nine_am_and_one_hour_before(self):
+    def test_visit_uses_only_eight_am_in_korea(self):
         visit = at(15, 30)
-        created = at(9) - timedelta(days=1)
-        self.assertEqual(list(due_reminders(at(9), visit, created)), [("SAME_DAY", at(0))])
-        self.assertEqual(list(due_reminders(at(14, 30), visit, created)), [("ONE_HOUR", visit)])
-        self.assertEqual(list(due_reminders(at(14, 29), visit, created)), [])
-        self.assertEqual(list(due_reminders(at(14, 35), visit, created)), [])
+        created = at(8) - timedelta(days=1)
+        self.assertEqual(
+            list(due_reminders(at(8).astimezone(timezone.utc), visit, created)),
+            [("SAME_DAY", at(0))],
+        )
+        self.assertEqual(list(due_reminders(at(7, 59), visit, created)), [])
+        self.assertEqual(list(due_reminders(at(8, 5), visit, created)), [])
+        self.assertEqual(list(due_reminders(at(9), visit, created)), [])
+        self.assertEqual(list(due_reminders(at(14, 30), visit, created)), [])
 
-    def test_early_visit_reminder_is_moved_earlier_and_late_booking_does_not_catch_up(self):
-        visit = at(8, 30)
-        self.assertEqual(list(due_reminders(at(6, 30), visit, at(0))), [("SAME_DAY", at(0))])
-        self.assertEqual(list(due_reminders(at(7, 30), visit, at(0))), [("ONE_HOUR", visit)])
-        self.assertEqual(list(due_reminders(at(7, 32), visit, at(7, 31))), [])
+    def test_early_visit_and_late_registration(self):
+        self.assertEqual(list(due_reminders(at(8), at(8, 30), at(0))), [("SAME_DAY", at(0))])
+        self.assertEqual(list(due_reminders(at(8), at(8), at(0))), [])
+        self.assertEqual(list(due_reminders(at(8), at(7, 30), at(0))), [])
+        self.assertEqual(list(due_reminders(at(8, 2), at(15), at(8, 1))), [])
 
     def test_reminder_link_resolves_current_date_and_scopes_to_owner(self):
         visit = SimpleNamespace(pregnancy_id=20, reservations_date=at(14))
@@ -52,6 +56,13 @@ class ReminderTimeTests(unittest.TestCase):
 
 
 class ReminderClaimTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dispatcher_skips_database_outside_the_morning_window(self):
+        with patch("app.service.appointment_reminder_service.AsyncSessionLocal") as session:
+            await send_due_reminders(at(7, 59))
+            await send_due_reminders(at(8, 5))
+            await send_due_reminders(at(14, 30))
+        session.assert_not_called()
+
     async def test_cancelled_or_rescheduled_visit_is_skipped_and_conflicting_claim_does_not_send(self):
         visit = SimpleNamespace(reservations_date=at(15), reservation_created_at=at(0))
         db = SimpleNamespace(
@@ -64,13 +75,13 @@ class ReminderClaimTests(unittest.IsolatedAsyncioTestCase):
         )
         session = MagicMock()
         session.__aenter__.return_value = db
-        now = at(14).astimezone(timezone.utc)
+        now = at(8).astimezone(timezone.utc)
         with patch("app.service.appointment_reminder_service.AsyncSessionLocal", return_value=session), patch(
             "app.service.appointment_reminder_service.datetime",
         ) as datetime_mock:
             datetime_mock.now.return_value = now
             datetime_mock.combine.side_effect = datetime.combine
-            self.assertIsNone(await claim_reminder(42, at(15), "ONE_HOUR", at(15)))
+            self.assertIsNone(await claim_reminder(42, at(15), "SAME_DAY", at(0)))
             db.scalar.assert_not_awaited()
-            self.assertIsNone(await claim_reminder(42, at(15), "ONE_HOUR", at(15)))
+            self.assertIsNone(await claim_reminder(42, at(15), "SAME_DAY", at(0)))
         self.assertIn("ON CONFLICT DO NOTHING", str(db.scalar.call_args.args[0]))
