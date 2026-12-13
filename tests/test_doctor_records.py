@@ -81,15 +81,34 @@ class DoctorRecordTests(unittest.IsolatedAsyncioTestCase):
     async def test_recent_records_are_personal_managed_and_ordered(self):
         row = SimpleNamespace(id=9, pregnancy_id=2, pren_record_title="검진",
             pren_record_visited_at=datetime.now(timezone.utc), user_name="시연산모")
-        db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [row])))
-        result = await DoctorRecordService(db).recent_records(32)
-        self.assertEqual(result["limit"], 5)
+        db = SimpleNamespace(scalar=AsyncMock(return_value=12),
+            execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [row])))
+        result = await DoctorRecordService(db).recent_records(32, page=3, page_size=4)
+        self.assertEqual((result["total"], result["page"], result["limit"]), (12, 3, 4))
+        self.assertIn(8, db.execute.call_args.args[0].compile().params.values())
         self.assertEqual(result["items"][0]["mother_name"], "시연산모")
         query = str(db.execute.call_args.args[0])
         self.assertIn("prenatal_records.doctor_id =", query)
         self.assertIn("pregnancy_care_links.preg_care_link_status IS true", query)
         self.assertIn("users.user_deleted_at IS NULL", query)
         self.assertIn("pren_record_visited_at DESC", query)
+
+    async def test_record_link_lands_on_the_page_containing_the_record(self):
+        target = SimpleNamespace(id=3, pren_record_visited_at=datetime.now(timezone.utc))
+        db = SimpleNamespace(
+            scalar=AsyncMock(side_effect=[target, 125, 122]),
+            scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [target])),
+        )
+        service = DoctorRecordService(db)
+        service.require_care = AsyncMock()
+        service.serialize_records = AsyncMock(return_value=[{"id": target.id}])
+
+        result = await service.records(32, 2, page=1, page_size=8, record_id=target.id)
+
+        self.assertEqual((result["page"], result["total"], result["records"]), (16, 125, [{"id": 3}]))
+        self.assertIn(120, db.scalars.call_args.args[0].compile().params.values())
+        count_newer = str(db.scalar.call_args.args[0])
+        self.assertIn("(prenatal_records.pren_record_visited_at, prenatal_records.id) >", count_newer)
 
     def test_target_and_unknown_features_are_rejected(self):
         for key in ("risk_level", "preterm", "birth_weight", "unknown"):

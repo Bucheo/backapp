@@ -56,22 +56,27 @@ class DoctorRecordService:
     def __init__(self, db):
         self.db = db
 
-    async def recent_records(self, doctor_id):
+    async def recent_records(self, doctor_id, page=1, page_size=5):
         managed = select(Link.id).where(
             Link.doctor_id == doctor_id, Link.pregnancy_id == Pregnancy.id,
             Link.preg_care_link_status.is_(True), Link.preg_care_link_request_status == "APPROVED",
             Link.preg_care_link_revoked_at.is_(None),
         ).exists()
-        rows = (await self.db.execute(
+        query = (
             select(PrenatalRecord.id, PrenatalRecord.pregnancy_id, PrenatalRecord.pren_record_title,
                 PrenatalRecord.pren_record_visited_at, User.user_name)
             .join(Pregnancy, PrenatalRecord.pregnancy_id == Pregnancy.id)
             .join(User, Pregnancy.user_id == User.id)
             .where(PrenatalRecord.doctor_id == doctor_id, managed,
                 User.user_status.is_(True), User.user_deleted_at.is_(None))
-            .order_by(PrenatalRecord.pren_record_visited_at.desc(), PrenatalRecord.id.desc()).limit(5)
+        )
+        total = await self.db.scalar(select(func.count()).select_from(query.subquery()))
+        page = min(page, max(1, (total + page_size - 1) // page_size))
+        rows = (await self.db.execute(
+            query.order_by(PrenatalRecord.pren_record_visited_at.desc(), PrenatalRecord.id.desc())
+            .offset((page - 1) * page_size).limit(page_size)
         )).all()
-        return {"limit": 5, "items": [{
+        return {"limit": page_size, "total": total, "page": page, "page_size": page_size, "items": [{
             "id": row.id, "pregnancy_id": row.pregnancy_id, "title": row.pren_record_title,
             "visited_at": row.pren_record_visited_at.astimezone(KST).isoformat(), "mother_name": row.user_name,
         } for row in rows]}
@@ -232,11 +237,37 @@ class DoctorRecordService:
         await self.db.commit()
         return {"id": record.id, "prediction_status": status}
 
-    async def records(self, doctor_id, pregnancy_id):
+    async def records(self, doctor_id, pregnancy_id, page=None, page_size=10, record_id=None):
         await self.require_care(doctor_id, pregnancy_id)
-        records = (await self.db.scalars(select(PrenatalRecord).where(PrenatalRecord.pregnancy_id == pregnancy_id,
-            PrenatalRecord.doctor_id == doctor_id).order_by(PrenatalRecord.pren_record_visited_at.desc(), PrenatalRecord.id.desc()).limit(100))).all()
-        return {"records": list(reversed(await self.serialize_records(doctor_id, records))), "limit": 100}
+        query = select(PrenatalRecord).where(
+            PrenatalRecord.pregnancy_id == pregnancy_id, PrenatalRecord.doctor_id == doctor_id,
+        )
+        ordered = query.order_by(PrenatalRecord.pren_record_visited_at.desc(), PrenatalRecord.id.desc())
+        target = await self.db.scalar(query.where(PrenatalRecord.id == record_id)) if record_id is not None else None
+        if page is None:
+            records = (await self.db.scalars(ordered.limit(100))).all()
+            if target is not None and all(record.id != target.id for record in records):
+                # 최근 100건보다 오래된 검진의 위험도 링크는 해당 검진과 직전 이력을 읽습니다.
+                history = ordered.where(
+                    tuple_(PrenatalRecord.pren_record_visited_at, PrenatalRecord.id)
+                    <= tuple_(target.pren_record_visited_at, target.id)
+                )
+                records = (await self.db.scalars(history.limit(100))).all()
+            return {"records": list(reversed(await self.serialize_records(doctor_id, records))), "limit": 100}
+
+        count = query.with_only_columns(func.count())
+        total = await self.db.scalar(count)
+        if target is not None:
+            # 같은 시각의 검진도 ID 순서로 세어 기록 링크가 정확한 페이지를 엽니다.
+            newer_count = await self.db.scalar(count.where(
+                tuple_(PrenatalRecord.pren_record_visited_at, PrenatalRecord.id)
+                > tuple_(target.pren_record_visited_at, target.id)
+            ))
+            page = newer_count // page_size + 1
+        page = min(page, max(1, (total + page_size - 1) // page_size))
+        records = (await self.db.scalars(ordered.offset((page - 1) * page_size).limit(page_size))).all()
+        return {"records": await self.serialize_records(doctor_id, records), "limit": page_size,
+                "total": total, "page": page, "page_size": page_size}
 
     async def serialize_records(self, doctor_id, records):
         # 현재 검진 버전에 대응하는 예측·소견을 붙여 정정 전 데이터와 섞이지 않게 합니다.

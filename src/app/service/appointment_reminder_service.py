@@ -5,7 +5,7 @@ import logging
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, time, timedelta, timezone
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.infrastructure.postgresql import AsyncSessionLocal
@@ -19,24 +19,16 @@ from app.service.doctor_patient_service import KST
 
 logger = logging.getLogger(__name__)
 DELIVERY_WINDOW = timedelta(minutes=5)
-ONE_HOUR = timedelta(hours=1)
-REMINDER_BODY = {
-    "SAME_DAY": "오늘 검진 방문 일정이 있어요.",
-    "ONE_HOUR": "검진 방문 일정까지 1시간 남았어요.",
-}
+REMINDER_TIME = time(hour=8)
+REMINDER_BODY = "오늘 검진 방문 일정이 있어요."
 
 
 def due_reminders(now, scheduled_at, created_at):
     visit = scheduled_at.astimezone(KST)
-    day_start = datetime.combine(visit.date(), time.min, KST)
-    # 오전 방문은 당일 알림이 1시간 전 알림보다 앞서도록 시각을 당깁니다.
-    morning = min(day_start + timedelta(hours=9), max(day_start, visit - 2 * ONE_HOUR))
-    for kind, due_at, key in (
-        ("SAME_DAY", morning, day_start),
-        ("ONE_HOUR", visit - ONE_HOUR, scheduled_at),
-    ):
-        if created_at <= due_at <= now < due_at + DELIVERY_WINDOW and now < visit:
-            yield kind, key
+    due_at = datetime.combine(visit.date(), REMINDER_TIME, KST)
+    if created_at <= due_at <= now < due_at + DELIVERY_WINDOW and now < visit:
+        # 기존 당일 알림과 같은 키를 써서 이미 보낸 예약에 중복 발송하지 않습니다.
+        yield "SAME_DAY", datetime.combine(visit.date(), time.min, KST)
 
 
 def eligible_visits():
@@ -70,14 +62,15 @@ async def claim_reminder(reservation_id, scheduled_at, kind, key):
 
 async def send_due_reminders(now):
     day = now.astimezone(KST).date()
-    day_start = datetime.combine(day, time.min, KST)
-    appointment_time = Reservation.reservations_date
-    windows = [and_(appointment_time > now + ONE_HOUR - DELIVERY_WINDOW, appointment_time <= now + ONE_HOUR)]
-    if now < day_start + timedelta(hours=9) + DELIVERY_WINDOW:
-        windows.append(appointment_time < day_start + timedelta(days=1))
+    due_at = datetime.combine(day, REMINDER_TIME, KST)
+    if not due_at <= now < due_at + DELIVERY_WINDOW:
+        return
+    next_day = datetime.combine(day + timedelta(days=1), time.min, KST)
     async with AsyncSessionLocal() as db:
         candidates = (await db.execute(eligible_visits().where(
-            appointment_time > now, or_(*windows),
+            Reservation.reservations_date > now,
+            Reservation.reservations_date < next_day,
+            Reservation.reservation_created_at <= due_at,
             select(UserPushDevice.expo_token).where(UserPushDevice.user_id == Pregnancy.user_id).exists(),
         ))).all()
         visits = [(visit.id, visit.reservations_date, visit.reservation_created_at) for visit, _ in candidates]
@@ -88,7 +81,7 @@ async def send_due_reminders(now):
             if user_id is None:
                 continue
             try:
-                await send_user_push(user_id, REMINDER_BODY[kind], {
+                await send_user_push(user_id, REMINDER_BODY, {
                     "reminderKind": kind, "reservationId": reservation_id,
                 })
             except Exception:
