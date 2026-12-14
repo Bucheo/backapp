@@ -39,13 +39,13 @@ class OrderRepository:
         self.db.add(order)
         await self.db.commit()
 
-    # 결제가 끝난 주문과 환불된 주문만 내역에 보여 준다. (결제 대기 중인 주문은 제외)
+    # 결제 완료·환불 주문과 결제 대기 주문을 내역에 보여 준다. (지금은 테스트 결제라 주문이 결제 대기로 남는다. 결제 실패는 제외)
     async def find_orders(self, user_id: int) -> list[ShopOrder]:
         return list((await self.db.scalars(
             select(ShopOrder).options(selectinload(ShopOrder.items))
             .where(
                 ShopOrder.user_id == user_id,
-                ShopOrder.payment_status.in_([PaymentStatusEnum.PAID.value, PaymentStatusEnum.REFUNDED.value]),
+                ShopOrder.payment_status != PaymentStatusEnum.FAILED.value,
             )
             .order_by(ShopOrder.id.desc())
         )).all())
