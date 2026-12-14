@@ -1,4 +1,5 @@
 """로그인 의료진과 임신의 연결만 조회합니다. 다른 의료진 ID를 입력받지 않습니다."""
+import re
 from datetime import datetime, timezone, timedelta
 from fastapi import HTTPException
 from sqlalchemy import func, select
@@ -166,8 +167,18 @@ class DoctorPatientService:
         for link, pregnancy, user in rows:
             if link.preg_care_link_request_status == "PENDING":
                 if pregnancy_active(pregnancy):
-                    requests.append({"id": link.id, "pregnancy_id": pregnancy.id,
-                        "mother_name": user.user_name, "requested_at": link.preg_care_link_requested_at.isoformat()})
+                    total_days = gestational_days(pregnancy)
+                    phone_digits = re.sub(r"[^0-9]", "", user.user_phone or "")
+                    requests.append({
+                        "id": link.id,
+                        "pregnancy_id": pregnancy.id,
+                        "mother_name": user.user_name,
+                        "requested_at": link.preg_care_link_requested_at.isoformat(),
+                        "mother_birth_date": user.user_birth.astimezone(KST).date().isoformat() if user.user_birth else None,
+                        "mother_phone_last4": phone_digits[-4:] if len(phone_digits) > 4 else None,
+                        "weeks": total_days // 7,
+                        "days": total_days % 7,
+                    })
                 continue
             if not link.preg_care_link_status or pregnancy.id in seen:
                 continue
@@ -175,7 +186,7 @@ class DoctorPatientService:
             active = pregnancy_active(pregnancy)
             can_date_archive = pregnancy.pregnancy_ended_on and (pregnancy.pregnancy_due_date or pregnancy.pregnancy_gestational_reference)
             total_days = gestational_days(pregnancy, pregnancy.pregnancy_ended_on) if active or can_date_archive else None
-            # 본인이 수락한 담당 목록에서만 생년월일을 보내 이름과 함께 필터링할 수 있게 합니다.
+            # 전체 전화번호는 수락한 담당 목록에서만 반환합니다.
             patients.append({"pregnancy_id": pregnancy.id, "mother_name": user.user_name,
                 "mother_birth_date": user.user_birth.astimezone(KST).date().isoformat() if user.user_birth else None,
                 "mother_phone": user.user_phone, "baby_names": names.get(pregnancy.id, []),
