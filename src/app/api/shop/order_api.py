@@ -11,7 +11,7 @@ from app.service.shop.order_service import OrderService, get_order_service
 router = APIRouter()
 
 
-# 1. 주문 (생성하면 결제 대기 상태이고, 결제 승인이 끝나야 주문 내역에 나옵니다.)
+# 1. 주문 (생성하면 결제 대기 상태이고, 이 상태로도 주문 내역에 나옵니다.)
 @router.post("/orders", response_model=ApiResponseDTO[OrderDTO], status_code=status.HTTP_201_CREATED)
 async def create_order(
     dto: OrderCreateDTO,
