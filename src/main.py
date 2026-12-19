@@ -22,6 +22,7 @@ from app.api.doctor_appointment_api import router as doctor_appointment_router
 from app.api.doctor_sharing_api import doctor_router as sharing_doctor_router, user_router as sharing_user_router
 from app.api.clinical_record_access_api import doctor_router as access_doctor_router, user_router as access_user_router
 from app.service.appointment_reminder_service import run_appointment_reminders
+from app.service.forgery_service_runner import run_forgery_service
 from app.service.support.support_scheduler_service import run_support_scheduler
 
 @asynccontextmanager
@@ -53,7 +54,7 @@ async def lifespan(app: FastAPI):
         async with start_s3_client(app):
             print("S3 연결 성공!")
 
-            async with run_appointment_reminders(), run_support_scheduler():  # 지원 정책 자동 수집
+            async with run_appointment_reminders(), run_support_scheduler(), run_forgery_service():  # 지원 정책 자동 수집
                 yield
 
 app = FastAPI(
