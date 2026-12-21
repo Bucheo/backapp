@@ -8,7 +8,7 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
-from sqlalchemy import exists, select, text
+from sqlalchemy import exists, func, select, text
 
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
@@ -29,6 +29,7 @@ from app.model.pregnancy_record_model import PregnancyRecord
 from app.model.pregnancy_symptom_model import PregnancySymptom
 from app.model.prenatal_record_model import PrenatalRecord
 from app.model.reservation_model import Reservation
+from app.model.agree_model import Agree
 from app.model.user_model import User
 from app.schema.pregnancy_symptom_schema import dump_survey_answers
 from app.service.doctor_record_service import DoctorRecordService
@@ -57,8 +58,12 @@ SYMPTOMS = (
 )
 
 
-async def add_case(db, doctor, user, index, today):
-    ended, weeks, systolic, diastolic, glucose = CASES[index]
+async def add_case(db, doctor, user, index, today, number=None):
+    number = number or index + 1
+    ended, weeks, systolic, diastolic, glucose = CASES[index % len(CASES)]
+    # 추가 생성분은 같은 패턴이 반복돼도 값이 조금씩 달라지게 합니다.
+    systolic += (index // len(CASES)) * 3
+    glucose += (index // len(CASES)) * 2
     end_day = today - timedelta(days=10 + index) if ended else today
     reference = datetime.combine(end_day - timedelta(weeks=weeks), time.min, tzinfo=KST)
     registered = reference + timedelta(weeks=9)
@@ -72,7 +77,7 @@ async def add_case(db, doctor, user, index, today):
     db.add(pregnancy)
     await db.flush()
     db.add_all([
-        Fetus(pregnancy_id=pregnancy.id, fetus_name=f"시연아기 {index + 1}", fetus_gender="UNKNOWN"),
+        Fetus(pregnancy_id=pregnancy.id, fetus_name=f"시연아기 {number}", fetus_gender="UNKNOWN"),
         PregnancyBaseline(
             pregnancy_id=pregnancy.id, previous_births=index % 2,
             previous_preterm_births=0, previous_miscarriages=0,
@@ -133,19 +138,44 @@ async def add_case(db, doctor, user, index, today):
         ))
 
 
-async def seed(doctor_name, commit):
+async def make_dummy_users(db, count):
+    """남은 더미 회원이 모자랄 때 시연용 회원을 새로 만듭니다."""
+    start = await db.scalar(select(func.count()).select_from(User).where(
+        User.user_provider_id.startswith(f"{DUMMY_ID_PREFIX}seed-"))) or 0
+    now = datetime.now(KST)
+    users = []
+    for i in range(start + 1, start + count + 1):
+        user = User(
+            user_name=f"시연산모{i}", user_provider="KAKAO",
+            user_provider_id=f"{DUMMY_ID_PREFIX}seed-{i}", user_email=f"demo_seed_{i}@example.com",
+            user_nickname=f"시연산모{i}", user_phone=f"010-9000-{i:04d}",
+            user_birth=datetime(1990 + i % 8, 1 + i % 12, 1 + i % 28, tzinfo=KST),
+            user_status=True, user_created_at=now - timedelta(days=60),
+            user_code=f"SEED{i:02d}-DEMO{i:02d}",
+        )
+        user.agree = Agree(
+            agree_terms_agreed_at=now, agree_terms_version=os.getenv("TERMS_VERSION", "1.0"),
+            agree_health_data_agreed_at=now, agree_health_data_version=os.getenv("HEALTH_DATA_VERSION", "1.0"),
+        )
+        users.append(user)
+    db.add_all(users)
+    await db.flush()
+    return users
+
+
+async def seed(doctor_name, commit, provider="NAVER", add=0):
     if engine.url.host not in {"localhost", "127.0.0.1", "::1"} or os.getenv("APP_ENV", "").lower() in {"prod", "production"}:
         raise RuntimeError("시연 데이터는 로컬 개발 DB에만 넣을 수 있습니다.")
     async with AsyncSessionLocal() as db:
         # 동시에 두 번 실행돼도 한 세트만 생성되게 트랜잭션이 끝날 때까지 잠급니다.
         await db.execute(text("SELECT pg_advisory_xact_lock(2026121206)"))
         matches = (await db.scalars(select(Doctor).where(
-            Doctor.doctor_name == doctor_name, Doctor.doctor_provider == "NAVER",
+            Doctor.doctor_name == doctor_name, Doctor.doctor_provider == provider,
             Doctor.doctor_status.is_(True), Doctor.doctor_deleted_at.is_(None),
             Doctor.doctor_review_status == "APPROVED", Doctor.doctor_verification_status.is_(True),
         ))).all()
         if len(matches) != 1:
-            raise RuntimeError("이름이 일치하는 승인된 네이버 의료진 계정을 하나만 찾을 수 있어야 합니다.")
+            raise RuntimeError("이름이 일치하는 승인된 해당 소셜 로그인 의료진 계정을 하나만 찾을 수 있어야 합니다.")
         doctor = matches[0]
         existing = await db.scalar(select(Fetus.id).join(Pregnancy).join(User).join(
             PregnancyCareLink, PregnancyCareLink.pregnancy_id == Pregnancy.id,
@@ -153,30 +183,36 @@ async def seed(doctor_name, commit):
             Fetus.fetus_name.like("시연아기 %"), User.user_provider_id.startswith(DUMMY_ID_PREFIX),
             PregnancyCareLink.doctor_id == doctor.id,
         ).limit(1))
-        if existing:
+        if existing and not add:
             print("이 의료진에 연결된 시연 데이터가 이미 있습니다.")
             return
+        total = add or len(CASES)
         users = (await db.scalars(select(User).where(
             User.user_provider_id.startswith(DUMMY_ID_PREFIX), User.user_status.is_(True),
             User.user_deleted_at.is_(None),
             ~exists(select(Pregnancy.id).where(Pregnancy.user_id == User.id)),
-        ).order_by(User.id).limit(len(CASES)))).all()
-        if len(users) != len(CASES):
-            raise RuntimeError("기존 임신이 없는 활성 더미 회원이 충분하지 않습니다.")
+        ).order_by(User.id).limit(total))).all()
+        if len(users) < total:
+            if not add:
+                raise RuntimeError("기존 임신이 없는 활성 더미 회원이 충분하지 않습니다.")
+            users += await make_dummy_users(db, total - len(users))
         today = datetime.now(KST).date()
+        base = await db.scalar(select(func.count(Fetus.id)).where(Fetus.fetus_name.like("시연아기 %"))) or 0
         for index, user in enumerate(users):
-            await add_case(db, doctor, user, index, today)
+            await add_case(db, doctor, user, index, today, base + index + 1)
         await db.flush()
         if commit:
             await db.commit()
         else:
             await db.rollback()
-        print(f"{'저장 완료' if commit else '검증 후 롤백'}: 임신 6건(진행 4건, 종료 2건), 검진 18건, 증상 18건, 일정 12건")
+        print(f"{'저장 완료' if commit else '검증 후 롤백'}: 임신 {len(users)}건, 검진 {len(users) * 3}건, 증상 {len(users) * 3}건, 일정 {len(users) * 2}건")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--doctor-name", required=True)
+    parser.add_argument("--provider", default="NAVER", choices=["NAVER", "KAKAO", "GOOGLE"])
+    parser.add_argument("--add", type=int, default=0, help="기존 시연 데이터가 있어도 임신을 N건 더 추가합니다.")
     parser.add_argument("--commit", action="store_true", help="검증한 시연 데이터를 저장합니다.")
     args = parser.parse_args()
-    asyncio.run(seed(args.doctor_name, args.commit))
+    asyncio.run(seed(args.doctor_name, args.commit, args.provider, args.add))
